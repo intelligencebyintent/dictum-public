@@ -21,6 +21,28 @@ private struct DelayedProvider: LLMProvider {
     }
 }
 
+private actor RecordingPrewarmProvider: LLMProvider {
+    nonisolated let id = LLMProviderID.appleOnDevice
+    private(set) var prewarmedInstructions: String?
+    private(set) var prewarmedPrefix: String?
+    private(set) var discardCount = 0
+
+    nonisolated func availableModels() async throws -> [LLMModel] { [] }
+
+    nonisolated func streamChat(messages: [ChatMessage], model: LLMModel, options: ChatOptions) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+
+    func prewarm(instructions: String, promptPrefix: String) async {
+        prewarmedInstructions = instructions
+        prewarmedPrefix = promptPrefix
+    }
+
+    func discardPrewarmed() async {
+        discardCount += 1
+    }
+}
+
 struct PolishServiceTests {
     /// A cleanup slower than the timeout gives up, so the raw transcript
     /// goes in instead of the dictation waiting on a model that's still loading.
@@ -73,5 +95,17 @@ struct PolishServiceTests {
                                                     provider: DelayedProvider(delay: .zero),
                                                     model: LLMModel(id: "x"), timeout: .seconds(2))
         #expect(text == "Cleaned.")
+    }
+
+    @Test func prewarmPassesMatchingSystemPromptAndTranscriptPrefix() async {
+        let provider = RecordingPrewarmProvider()
+        let context = PolishContext(frontmostBundleID: "com.apple.mail", dictionaryTerms: ["QDRO", "MSA"])
+        let service = PolishService()
+        await service.prewarm(context: context, provider: provider)
+        #expect(await provider.prewarmedInstructions == PolishService.systemPrompt(context: context))
+        #expect(await provider.prewarmedPrefix == "<transcript>\n")
+
+        await service.discardPrewarmed(provider: provider)
+        #expect(await provider.discardCount == 1)
     }
 }

@@ -28,6 +28,17 @@ public struct PolishService: Sendable {
 
     public init() {}
 
+    /// Prewarm an LLM provider with the exact system instructions and transcript
+    /// opening tag that `polish` will send once dictation finishes.
+    public func prewarm(context: PolishContext, provider: any LLMProvider) async {
+        await provider.prewarm(instructions: Self.systemPrompt(context: context), promptPrefix: "<transcript>\n")
+    }
+
+    /// Release any prewarmed provider state when dictation is cancelled or discarded.
+    public func discardPrewarmed(provider: any LLMProvider) async {
+        await provider.discardPrewarmed()
+    }
+
     /// Throws `PolishError.timedOut` after `timeout`; the caller inserts the
     /// raw transcript on any error.
     public func polish(raw: String, context: PolishContext, provider: any LLMProvider, model: LLMModel,

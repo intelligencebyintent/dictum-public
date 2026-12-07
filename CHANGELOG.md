@@ -6,6 +6,24 @@ here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [Dictum 0.3.3] - 2026-12-07
+
+Latency and responsiveness improvements across the dictation pipeline.
+
+### Changed
+- Parakeet's conformer encoder now runs on the Apple Silicon GPU (`.cpuAndGPU`)
+  with a short warm-up pass during model preparation, and cached models preload
+  at app launch so the first dictation doesn't stall on model load.
+- Apple's on-device cleanup session prewarms with the active system prompt while
+  recording is in progress, and local OpenAI-compatible clients reuse a shared
+  ephemeral `URLSession`.
+- Audio capture uses a smaller 1024-frame tap buffer, reuses a preallocated
+  conversion buffer, and reserves initial sample capacity up front.
+- Text insertion pre-snapshots the clipboard during recording, deduplicates
+  focused-element Accessibility lookups, wakes immediately when the target app
+  reads the pasteboard promise, and persists history after dispatching ⌘V.
+- The floating HUD reuses its `NSHostingController` across state transitions.
+
 ## [Dictum 0.3.2] - 2026-10-11
 
 ### Changed

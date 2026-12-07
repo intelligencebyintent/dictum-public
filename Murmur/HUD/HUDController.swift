@@ -36,6 +36,8 @@ final class HUDController {
     private let controller: DictationController
     private let settings: AppSettings
     private let panel = FloatingHUDPanel()
+    private var hostingController: NSHostingController<AnyView>?
+    private var hostedConfig: (style: HUDStyle, topInset: CGFloat)?
     private var hideTask: Task<Void, Never>?
 
     init(controller: DictationController, settings: AppSettings) {
@@ -76,17 +78,30 @@ final class HUDController {
         guard let screen else { return }
 
         let style = resolvedStyle(for: screen)
-        let view = rootView(style: style, screen: screen)
+        let topInset = screen.safeAreaInsets.top
 
-        // Measure the intrinsic SwiftUI size deterministically (fittingSize on a
-        // not-yet-shown NSHostingView is unreliable and broke centering).
-        let measured = NSHostingController(rootView: view)
-            .sizeThatFits(in: NSSize(width: 2000, height: 2000))
+        // Reuse the existing NSHostingController across state transitions
+        // (recording → transcribing → polishing → inserting) so SwiftUI updates
+        // in place while keeping deterministic `sizeThatFits` measurement.
+        let hosting: NSHostingController<AnyView>
+        if let existing = hostingController,
+           let config = hostedConfig,
+           config.style == style,
+           config.topInset == topInset {
+            hosting = existing
+        } else {
+            let created = NSHostingController(rootView: AnyView(rootView(style: style, screen: screen)))
+            hostingController = created
+            hostedConfig = (style: style, topInset: topInset)
+            panel.contentView = created.view
+            hosting = created
+        }
 
-        let host = NSHostingView(rootView: view)
-        host.frame = NSRect(origin: .zero, size: measured)
-        panel.setContentSize(measured)
-        panel.contentView = host
+        let measured = hosting.sizeThatFits(in: NSSize(width: 2000, height: 2000))
+        if panel.frame.size != measured {
+            hosting.view.frame = NSRect(origin: .zero, size: measured)
+            panel.setContentSize(measured)
+        }
 
         position(panel, style: style, on: screen, size: measured)
         panel.orderFrontRegardless()

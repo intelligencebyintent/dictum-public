@@ -5,12 +5,14 @@ import Foundation
 /// pass `LocalEndpoint.isLoopback`, and system proxies are bypassed so a
 /// loopback request can't be routed off the machine.
 public struct OpenAICompatibleClient: Sendable {
+    private static let sharedSession = URLSession(configuration: .localOnly(timeout: 120))
+
     let baseURL: String
     private let session: URLSession
 
     public init(baseURL: String) {
         self.baseURL = baseURL
-        self.session = URLSession(configuration: .localOnly(timeout: 120))
+        self.session = Self.sharedSession
     }
 
     /// Build an endpoint URL, refusing anything that isn't loopback.

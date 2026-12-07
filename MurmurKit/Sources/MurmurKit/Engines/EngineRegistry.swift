@@ -37,6 +37,15 @@ public final class EngineRegistry {
         prepared?.key == currentKey()
     }
 
+    /// Whether the currently-selected engine+model's weights are already cached
+    /// on disk, so it can be preloaded at app launch without triggering a download.
+    public var hasLocalModelsOnDisk: Bool {
+        switch settings.transcriptionEngineID {
+        case .parakeet:
+            return ParakeetEngine.hasLocalModels(for: currentTranscriptionModel())
+        }
+    }
+
     /// Return a prepared engine for the current settings, reusing the cached one
     /// when the engine+model is unchanged. Engines download (first run only) and
     /// load CoreML. Concurrent calls for the same key share one prepare task.

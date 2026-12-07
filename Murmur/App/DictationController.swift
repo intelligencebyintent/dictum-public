@@ -68,6 +68,7 @@ final class DictationController {
     private var recordingStart: Date?
     private var errorResetTask: Task<Void, Never>?
     private var pipelineTask: Task<Void, Never>?
+    private var prewarmTask: Task<Void, Never>?
     /// Bumped whenever a dictation starts or is cancelled. A pipeline that finds
     /// it changed was cancelled (Esc) or superseded, and must not insert or
     /// touch the HUD.
@@ -140,10 +141,12 @@ final class DictationController {
         startRecording(mode: .dictation, provisional: true, handsFree: false, highAccuracy: highAccuracy)
     }
 
-    /// The hold passed 250 ms: it's a real dictation, so show the HUD.
+    /// The hold passed 250 ms: it's a real dictation, so show the HUD and
+    /// prewarm cleanup/clipboard state while the user is still speaking.
     func confirmHold() {
         guard state == .listening else { return }
         state = .recording
+        prepareForConfirmedRecording()
     }
 
     /// A tap or a shortcut: drop the audio and show nothing.
@@ -151,6 +154,7 @@ final class DictationController {
         guard isRecording else { return }
         session += 1
         audio.cancel()
+        discardPreparedResources()
         levels = []
         isHandsFree = false
         state = .idle
@@ -165,6 +169,7 @@ final class DictationController {
         silenceStart = nil
         hasSpoken = false
         state = .recording
+        prepareForConfirmedRecording()
     }
 
     private func startRecording(mode: Mode, provisional: Bool, handsFree: Bool, highAccuracy: Bool = false) {
@@ -196,6 +201,7 @@ final class DictationController {
                 Task { @MainActor in self?.appendLevel(level) }
             }
             state = provisional ? .listening : .recording
+            if !provisional { prepareForConfirmedRecording() }
             Log.pipeline.info("Recording started (mode=\(String(describing: mode), privacy: .public), highAccuracy=\(highAccuracy), handsFree=\(handsFree))")
         } catch {
             Log.pipeline.error("audio.start failed: \(error, privacy: .public)")
@@ -245,6 +251,7 @@ final class DictationController {
         session += 1
         pipelineTask?.cancel()
         audio.cancel()
+        discardPreparedResources()
         errorResetTask?.cancel()
         levels = []
         isHandsFree = false
@@ -274,10 +281,18 @@ final class DictationController {
             }
             guard id == session else { return }   // cancelled with Esc
 
-            // Always save the transcript first, so it's never lost if paste can't run.
-            recordHistory(raw: raw, final: text, duration: duration)
+            // Paste first so text lands immediately, and persist history right
+            // after ⌘V is dispatched (during the clipboard-restore wait) — or on
+            // fallback/refusal paths — so no dictation is ever lost.
+            var savedHistory = false
+            let saveHistoryOnce: @MainActor () -> Void = { [weak self] in
+                guard !savedHistory else { return }
+                savedHistory = true
+                self?.recordHistory(raw: raw, final: text, duration: duration)
+            }
             lastResult = text
-            await deliver(text, session: id, noun: "text")
+            await deliver(text, session: id, noun: "text", onDispatched: saveHistoryOnce)
+            saveHistoryOnce()
         } catch {
             guard id == session else { return }
             fail(error)
@@ -285,19 +300,25 @@ final class DictationController {
     }
 
     /// Insert at the cursor, and say so when the text couldn't go in normally.
-    private func deliver(_ text: String, session id: Int, noun: String) async {
+    private func deliver(
+        _ text: String,
+        session id: Int,
+        noun: String,
+        onDispatched: (@MainActor () -> Void)? = nil
+    ) async {
         guard insertion.isTrusted else {
             handleUntrusted(text, noun: noun)
             return
         }
-        // Check before showing "Inserted".
-        if insertion.focusedFieldIsSecure() {
+        // Single AX focus lookup reused for both secure-field refusal and fallback.
+        let focused = insertion.currentFocusedElement()
+        if focused?.isSecureTextField == true {
             Log.insertion.info("Refused: the focused field is a password field")
             show("That's a password field, so Dictum didn't type there.")
             return
         }
         state = .inserting
-        let outcome = await insertion.insert(text)
+        let outcome = await insertion.insert(text, focused: focused, didCheckFocus: true, onDispatched: onDispatched)
         Log.insertion.info("Inserted \(text.count, privacy: .public) chars: \(String(describing: outcome), privacy: .public)")
         guard id == session else { return }   // a newer dictation owns the HUD
         switch outcome {
@@ -477,6 +498,37 @@ final class DictationController {
         } catch {
             Log.pipeline.error("Polish failed, inserting raw transcript: \(error.localizedDescription)")
             return raw
+        }
+    }
+
+    // MARK: Prewarming
+
+    /// Once a recording is confirmed (past the 250 ms tap filter or started
+    /// hands-free), pre-snapshot the clipboard and prewarm the on-device LLM
+    /// session while the user is still speaking.
+    private func prepareForConfirmedRecording() {
+        insertion.prepareClipboardSnapshot()
+        guard mode == .dictation, settings.polishEnabled, registry.canPolish else { return }
+        let vocab = loadVocabulary()
+        let context = PolishContext(
+            frontmostAppName: targetApp?.name,
+            frontmostBundleID: targetApp?.bundleID,
+            dictionaryTerms: vocab.terms
+        )
+        let provider = registry.makeLLMProvider()
+        prewarmTask?.cancel()
+        prewarmTask = Task { [polish] in
+            await polish.prewarm(context: context, provider: provider)
+        }
+    }
+
+    private func discardPreparedResources() {
+        prewarmTask?.cancel()
+        prewarmTask = nil
+        insertion.discardPreparedSnapshot()
+        if settings.polishEnabled, registry.canPolish {
+            let provider = registry.makeLLMProvider()
+            Task { [polish] in await polish.discardPrewarmed(provider: provider) }
         }
     }
 

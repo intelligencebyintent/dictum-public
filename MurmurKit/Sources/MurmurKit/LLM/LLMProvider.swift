@@ -114,10 +114,20 @@ public protocol LLMProvider: Sendable {
 
     /// Stream the assistant's reply as incremental text chunks.
     func streamChat(messages: [ChatMessage], model: LLMModel, options: ChatOptions) -> AsyncThrowingStream<String, Error>
+
+    /// Optional warm-up hint called while audio is still being captured so
+    /// on-device models can prefill instructions and a prompt prefix ahead of time.
+    func prewarm(instructions: String, promptPrefix: String) async
+
+    /// Release any prewarmed state when a dictation is cancelled or discarded.
+    func discardPrewarmed() async
 }
 
 public extension LLMProvider {
     var isLocal: Bool { id.isLocal }
+
+    func prewarm(instructions _: String, promptPrefix _: String) async {}
+    func discardPrewarmed() async {}
 
     /// Convenience: collect a streamed reply into a single string.
     func chat(messages: [ChatMessage], model: LLMModel, options: ChatOptions = ChatOptions()) async throws -> String {

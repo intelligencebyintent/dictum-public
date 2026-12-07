@@ -102,6 +102,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
 
         onboarding.showIfNeeded()
+
+        // Keep the active engine warm in memory so the first dictation after
+        // launch doesn't pay the CoreML load penalty. Only preload when model
+        // weights are already on disk (never trigger an unsolicited download).
+        if appState.registry.hasLocalModelsOnDisk {
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    _ = try await self.appState.registry.preparedTranscriptionEngine()
+                    Log.app.info("Preloaded transcription engine at launch")
+                } catch {
+                    Log.app.warning("Launch preload failed: \(error.localizedDescription, privacy: .public)")
+                }
+            }
+        }
     }
 
     /// True when launched for a DEBUG self-test. Self-tests don't claim the

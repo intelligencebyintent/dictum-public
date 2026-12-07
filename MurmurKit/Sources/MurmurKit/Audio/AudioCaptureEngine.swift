@@ -42,9 +42,14 @@ public final class AudioCaptureEngine: @unchecked Sendable {
 
     private var samples: [Float] = []
     private var converter: AVAudioConverter?
+    private var conversionBuffer: AVAudioPCMBuffer?
     private var levelHandler: (@Sendable (Float) -> Void)?
     private var isRunning = false
     private var didHitCap = false
+
+    /// Initial sample reservation (~15 s at 16 kHz, ~960 KB) so normal
+    /// dictations record without repeated array reallocations.
+    private let initialSampleCapacity = 16_000 * 15
 
     /// Hard cap on retained audio (~15 min at 16 kHz) so a forgotten or
     /// toggled-on recording can't grow memory without bound. Audio past the cap
@@ -77,7 +82,8 @@ public final class AudioCaptureEngine: @unchecked Sendable {
         }
 
         lock.lock()
-        samples.removeAll(keepingCapacity: true)
+        samples.removeAll(keepingCapacity: false)
+        samples.reserveCapacity(initialSampleCapacity)
         levelHandler = onLevel
         didHitCap = false
         lock.unlock()
@@ -91,9 +97,15 @@ public final class AudioCaptureEngine: @unchecked Sendable {
         guard let converter = AVAudioConverter(from: inputFormat, to: outputFormat) else {
             throw AudioCaptureError.converterUnavailable
         }
+        let initialOutCapacity = AVAudioFrameCount(Double(1024) * (outputFormat.sampleRate / inputFormat.sampleRate) + 1024)
+        lock.lock()
         self.converter = converter
+        self.conversionBuffer = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: initialOutCapacity)
+        lock.unlock()
 
-        input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [weak self] buffer, _ in
+        // 1024 frames (~21 ms at 48 kHz) keeps capture tail latency low and
+        // waveform updates responsive without adding noticeable callback overhead.
+        input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
             self?.process(buffer)
         }
 
@@ -125,6 +137,7 @@ public final class AudioCaptureEngine: @unchecked Sendable {
         samples.removeAll(keepingCapacity: false)
         levelHandler = nil
         converter = nil
+        conversionBuffer = nil
         lock.unlock()
 
         Log.audio.info("Capture stopped: \(captured.count) samples (\(Double(captured.count) / 16_000.0, format: .fixed(precision: 2))s)")
@@ -156,11 +169,20 @@ public final class AudioCaptureEngine: @unchecked Sendable {
                 return
             }
         }
-        lock.unlock()
-
         let ratio = outputFormat.sampleRate / buffer.format.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio + 1024)
-        guard let outBuffer = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else { return }
+        let outBuffer: AVAudioPCMBuffer
+        if let existing = conversionBuffer, existing.frameCapacity >= capacity {
+            existing.frameLength = 0
+            outBuffer = existing
+        } else if let allocated = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) {
+            conversionBuffer = allocated
+            outBuffer = allocated
+        } else {
+            lock.unlock()
+            return
+        }
+        lock.unlock()
 
         let feed = ConverterFeed(buffer)
         var conversionError: NSError?
